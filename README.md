@@ -386,6 +386,10 @@ sequenceDiagram
     mev_boost-->>consensus: submitBlindedBlock response
 ```
 
+# Project History
+
+MEV-Boost was created and maintained by [Flashbots](https://github.com/flashbots). On 7 December 2026, the repository was migrated from `flashbots/mev-boost` to the [PBS Foundation](https://github.com/PBS-Foundation), which maintains it from now on. Old GitHub links redirect automatically. New Docker images are published as [`pbsfndn/mev-boost`](https://hub.docker.com/r/pbsfndn/mev-boost) and `ghcr.io/pbs-foundation/mev-boost`, and earlier releases remain available as [`flashbots/mev-boost`](https://hub.docker.com/r/flashbots/mev-boost).
+
 # Maintainers
 
 - [@metachris](https://github.com/metachris)
