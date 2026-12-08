@@ -17,7 +17,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v3
         with:
-          go-version: ^1.25.0
+          go-version: 1.25.x
           id: go
 
       - name: Ensure go mod tidy runs without changes
