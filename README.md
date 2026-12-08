@@ -3,9 +3,9 @@
 ---
 
 [![Goreport status](https://goreportcard.com/badge/github.com/flashbots/mev-boost)](https://goreportcard.com/report/github.com/flashbots/mev-boost)
-[![Test status](https://github.com/flashbots/mev-boost/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/flashbots/mev-boost/actions?query=workflow%3A%22Tests%22)
-[![Docker hub](https://img.shields.io/docker/image-size/flashbots/mev-boost
-)](https://hub.docker.com/r/flashbots/mev-boost/tags)
+[![Test status](https://github.com/PBS-Foundation/mev-boost/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/PBS-Foundation/mev-boost/actions?query=workflow%3A%22Tests%22)
+[![Docker hub](https://img.shields.io/docker/image-size/pbsfndn/mev-boost
+)](https://hub.docker.com/r/pbsfndn/mev-boost/tags)
 
 ## What is MEV-Boost?
 
@@ -22,7 +22,7 @@ Relays aggregate blocks from **multiple** builders in order to select the block 
 A MEV-Boost security assessment was conducted on 2022-06-20 by [lotusbumi](https://github.com/lotusbumi). Additional information can be found in the [Security](#security) section of this repository.
 
 
-![MEV-Boost service integration overview](https://raw.githubusercontent.com/flashbots/mev-boost/54567443e718b09f8034d677723476b679782fb7/docs/mev-boost-integration-overview.png)
+![MEV-Boost service integration overview](docs/mev-boost-integration-overview.png)
 
 ## Who can run MEV-Boost?
 
@@ -32,8 +32,8 @@ MEV-Boost is a piece of software that any PoS Ethereum node operator (including 
 
 See also:
 
-* [MEV-Boost Docker images](https://hub.docker.com/r/flashbots/mev-boost)
-* [Wiki](https://github.com/flashbots/mev-boost/wiki)
+* [MEV-Boost Docker images](https://hub.docker.com/r/pbsfndn/mev-boost)
+* [Wiki](https://github.com/PBS-Foundation/mev-boost/wiki)
 * Specs:
   * [Builder API](https://ethereum.github.io/builder-specs)
 
@@ -81,7 +81,7 @@ Proposer/block-builder separation (PBS) was initially proposed by Ethereum resea
 
 In the future, [proposer/builder separation](https://ethresear.ch/t/two-slot-proposer-builder-separation/10980) will be enshrined in the Ethereum protocol itself to further harden its trust model.
 
-Read more in [Why run MEV-Boost?](https://writings.flashbots.net/why-run-mevboost/) and in the [Frequently Asked Questions](https://github.com/flashbots/mev-boost/wiki/Frequently-Asked-Questions).
+Read more in [Why run MEV-Boost?](https://writings.flashbots.net/why-run-mevboost/) and in the [Frequently Asked Questions](https://github.com/PBS-Foundation/mev-boost/wiki/Frequently-Asked-Questions).
 
 # Installing
 
@@ -92,7 +92,7 @@ See also [Rémy Roy's guide](https://github.com/eth-educators/ethstaker-guides/b
 ## Binaries
 
 Each release includes binaries from Linux, Windows and macOS. You can find the latest release at
-https://github.com/flashbots/mev-boost/releases
+https://github.com/PBS-Foundation/mev-boost/releases
 
 
 ## From source
@@ -110,19 +110,19 @@ mev-boost -help
 
 ### Clone and Build
 
-Ensure you are downloading the most updated MEV-Boost release. Releases are available at https://github.com/flashbots/mev-boost/releases
+Ensure you are downloading the most updated MEV-Boost release. Releases are available at https://github.com/PBS-Foundation/mev-boost/releases
 
 clone the repository and build it:
 
 ```bash
 # By default, the develop branch includes ongoing merged PRs a future release.
-git clone https://github.com/flashbots/mev-boost.git
+git clone https://github.com/PBS-Foundation/mev-boost.git
 cd mev-boost
 
 # You can use the stable branch, which is always updated with the latest released version
 git checkout stable
 
-# If you want to build a specific release, check out the tag. See also https://github.com/flashbots/mev-boost/releases
+# If you want to build a specific release, check out the tag. See also https://github.com/PBS-Foundation/mev-boost/releases
 git checkout tags/YOUR_VERSION
 
 # Build most recent version of MEV-Boost
@@ -134,17 +134,17 @@ make build
 
 ## From Docker image
 
-We maintain a MEV-Boost Docker images at https://hub.docker.com/r/flashbots/mev-boost
+We maintain a MEV-Boost Docker images at https://hub.docker.com/r/pbsfndn/mev-boost
 
 - [Install Docker Engine](https://docs.docker.com/engine/install/)
 - Pull & run the latest image:
 
 ```bash
 # Get the MEV-Boost image
-docker pull flashbots/mev-boost:latest
+docker pull pbsfndn/mev-boost:latest
 
 # Run it
-docker run flashbots/mev-boost -help
+docker run pbsfndn/mev-boost -help
 ```
 
 ## Systemd configuration
@@ -195,7 +195,7 @@ Lists of available relays are maintained by
 
 The documentation in this README reflects the latest state of the `main` branch, which may have cli flags or functionality not present in the latest release.
 
-Please take a look at the specific release documentation about the available command line flags: https://github.com/flashbots/mev-boost/releases
+Please take a look at the specific release documentation about the available command line flags: https://github.com/PBS-Foundation/mev-boost/releases
 
 ## Mainnet
 
@@ -236,7 +236,7 @@ Run MEV-Boost pointed at a Hoodi relay:
 
 ## mev-boost cli arguments
 
-These are the CLI arguments for the develop branch. For arguments available in a specific release, check the [release page](https://github.com/flashbots/mev-boost/releases).
+These are the CLI arguments for the develop branch. For arguments available in a specific release, check the [release page](https://github.com/PBS-Foundation/mev-boost/releases).
 
 ```
 $ ./mev-boost -help
@@ -400,7 +400,7 @@ sequenceDiagram
 
 You are welcome here <3.
 
-- If you have a question, feedback or a bug report for this project, please [open a new Issue](https://github.com/flashbots/mev-boost/issues).
+- If you have a question, feedback or a bug report for this project, please [open a new Issue](https://github.com/PBS-Foundation/mev-boost/issues).
 - If you would like to contribute with code, check the [CONTRIBUTING file](CONTRIBUTING.md) for further info about the development environment.
 - We just ask you to be nice. Read our [code of conduct](CODE_OF_CONDUCT.md).
 
@@ -408,7 +408,7 @@ You are welcome here <3.
 
 If you find a security vulnerability in this project or any other initiative
 related to proposer/builder separation in ethereum, please let us know sending
-an email to security@flashbots.net. Refer to the [SECURITY file](SECURITY.md)
+an email to ops@pbs.foundation. Refer to the [SECURITY file](SECURITY.md)
 for details.
 
 ## Bug Bounty

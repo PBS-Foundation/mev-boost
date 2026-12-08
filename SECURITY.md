@@ -5,13 +5,13 @@ effort to acknowledge your contributions.
 
 ## Supported Versions
 
-Please see [Releases](https://github.com/flashbots/mev-boost/releases).
+Please see [Releases](https://github.com/PBS-Foundation/mev-boost/releases).
 Generally it is recommended to use
-the [latest release](https://github.com/flashbots/mev-boost/releases/latest).
+the [latest release](https://github.com/PBS-Foundation/mev-boost/releases/latest).
 
 ## Reporting a Vulnerability
 
-To report a vulnerability, please email security@flashbots.net and provide all
+To report a vulnerability, please email ops@pbs.foundation and provide all
 the necessary details to reproduce it, such as:
 
 - Release version

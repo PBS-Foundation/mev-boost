@@ -40,10 +40,10 @@ curl localhost:18550/eth/v1/builder/status
 
 Let's release `v1.9`:
 
-1. Create a GitHub issue about the upcoming release ([example](https://github.com/flashbots/mev-boost/issues/524))
+1. Create a GitHub issue about the upcoming release ([example](https://github.com/PBS-Foundation/mev-boost/issues/524))
 1. Tag a release candidate (RC), or alpha version: `v1.9-rc1`, and push the new tag to GitHub.
-    - The [release CI](https://github.com/flashbots/mev-boost/actions) starts
-building the binaries and the Docker image (which is then pushed to [Docker Hub](https://hub.docker.com/r/flashbots/mev-boost/tags)).
+    - The [release CI](https://github.com/PBS-Foundation/mev-boost/actions) starts
+building the binaries and the Docker image (which is then pushed to [Docker Hub](https://hub.docker.com/r/pbsfndn/mev-boost/tags)).
     - Binaries can be downloaded from the release CI summary website.
 1. Test the RC in testnets. Iterate as needed, create more alpha versions / release candidates as needed.
 2. When tests are complete, create the release: tag, GitHub release, `stable` branch update.
@@ -56,7 +56,7 @@ git tag -s v1.9-rc1
 git push origin tags/v1.9-rc1
 
 # When CI is done, the Docker image can be used
-docker pull flashbots/mev-boost:v1.9a1
+docker pull pbsfndn/mev-boost:1.9a1
 
 # Once testing is done, tag the full release
 git tag -s v1.9

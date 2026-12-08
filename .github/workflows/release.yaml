@@ -11,7 +11,10 @@ permissions:
 jobs:
   docker-image:
     name: Publish Docker Image
-    runs-on: warp-ubuntu-latest-x64-16x
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       - name: Checkout sources
@@ -29,7 +32,9 @@ jobs:
         id: meta
         uses: docker/metadata-action@v4
         with:
-          images: flashbots/mev-boost
+          images: |
+            pbsfndn/mev-boost
+            ghcr.io/pbs-foundation/mev-boost
           tags: |
             type=sha
             type=pep440,pattern={{version}}
@@ -48,6 +53,13 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build and push
         uses: docker/build-push-action@v3
         with:
@@ -61,7 +73,7 @@ jobs:
 
   build-all:
     name: Build Binaries
-    runs-on: warp-ubuntu-latest-x64-16x
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v3
@@ -92,7 +104,7 @@ jobs:
   release:
     name: Prepare Github Release
     needs: build-all
-    runs-on: warp-ubuntu-latest-x64-16x
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v3
