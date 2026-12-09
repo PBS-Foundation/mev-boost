@@ -1,5 +1,5 @@
 VERSION ?= $(shell git describe --tags --always --dirty="-dev")
-DOCKER_REPO := flashbots/mev-boost
+DOCKER_REPO := pbsfndn/mev-boost
 
 # Set linker flags to:
 #   -w: disables DWARF debugging information.
