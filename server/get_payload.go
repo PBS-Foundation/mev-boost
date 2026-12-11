@@ -124,9 +124,13 @@ func (m *BoostService) innerGetPayload(log *logrus.Entry, signedBlindedBeaconBlo
 	})
 
 	// Log how late into the slot the request starts
+	nowFn := time.Now
+	if m.now != nil {
+		nowFn = m.now
+	}
 	slotStartTimestamp := m.genesisTime + uint64(slot)*config.SlotTimeSec
 	slotStartMs := slotStartTimestamp * 1000
-	nowMs := uint64(time.Now().UTC().UnixMilli())
+	nowMs := uint64(nowFn().UTC().UnixMilli())
 	var msIntoSlot uint64
 	if nowMs > slotStartMs {
 		msIntoSlot = nowMs - slotStartMs

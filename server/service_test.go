@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -12,8 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +40,7 @@ import (
 	"github.com/attestantio/go-eth2-client/spec/phase0"
 	eth2UtilBellatrix "github.com/attestantio/go-eth2-client/util/bellatrix"
 	"github.com/flashbots/mev-boost/common"
+	"github.com/flashbots/mev-boost/config"
 	"github.com/flashbots/mev-boost/server/mock"
 	"github.com/flashbots/mev-boost/server/params"
 	"github.com/flashbots/mev-boost/server/types"
@@ -1629,8 +1633,9 @@ func TestGetPayload(t *testing.T) {
 
 		backend.relays[0].OverrideHandleGetPayload(func(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
-			_, err := w.Write([]byte(`{"code":500,"message":"internal server error"}`))
-			require.NoError(t, err)
+			if _, err := w.Write([]byte(`{"code":500,"message":"internal server error"}`)); err != nil {
+				t.Errorf("failed to write error response: %v", err)
+			}
 		})
 
 		metricLabel500 := fmt.Sprintf(relayStatusCodeLabel, "500", params.PathGetPayload, backend.relays[0].RelayEntry.URL.Hostname())
@@ -1647,6 +1652,167 @@ func TestGetPayload(t *testing.T) {
 		require.Greater(t, after500, before500)
 		require.Equal(t, before200, after200)
 	})
+
+	t.Run("Records msIntoSlot histogram before, at, and after slot start", func(t *testing.T) {
+		header := make(http.Header)
+		header.Set(HeaderAccept, MediaTypeJSON)
+		header.Set("Eth-Consensus-Version", "deneb")
+
+		backend := newTestBackend(t, 1, time.Second)
+
+		bid := bidResp{relays: make([]types.RelayEntry, len(backend.relays))}
+		for i, relay := range backend.relays {
+			bid.relays[i] = relay.RelayEntry
+		}
+		backend.boost.bids[bidKey(payload.Message.Slot, payload.Message.Body.ExecutionPayloadHeader.BlockHash)] = bid
+
+		readMsIntoSlotHistogram := func(t *testing.T, endpoint string) (sum float64, count uint64) {
+			t.Helper()
+			var buf bytes.Buffer
+			metrics.WritePrometheus(&buf, false)
+			sumPrefix := fmt.Sprintf(`mev_boost_millisec_into_slot_sum{endpoint="%s"} `, endpoint)
+			countPrefix := fmt.Sprintf(`mev_boost_millisec_into_slot_count{endpoint="%s"} `, endpoint)
+			for _, line := range strings.Split(buf.String(), "\n") {
+				if val, ok := strings.CutPrefix(line, sumPrefix); ok {
+					parsed, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+					require.NoError(t, err)
+					sum = parsed
+				}
+				if val, ok := strings.CutPrefix(line, countPrefix); ok {
+					parsed, err := strconv.ParseUint(strings.TrimSpace(val), 10, 64)
+					require.NoError(t, err)
+					count = parsed
+				}
+			}
+			return sum, count
+		}
+
+		slotStartMs := (backend.boost.genesisTime + uint64(payload.Message.Slot)*config.SlotTimeSec) * 1000
+		cases := []struct {
+			name       string
+			nowMs      int64
+			expectedMs float64
+		}{
+			{
+				name:       "before slot start",
+				nowMs:      int64(slotStartMs) - 500,
+				expectedMs: 0,
+			},
+			{
+				name:       "at slot start",
+				nowMs:      int64(slotStartMs),
+				expectedMs: 0,
+			},
+			{
+				name:       "after slot start",
+				nowMs:      int64(slotStartMs) + 250,
+				expectedMs: 250,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				backend.boost.now = func() time.Time {
+					return time.UnixMilli(tc.nowMs)
+				}
+				sumBefore, countBefore := readMsIntoSlotHistogram(t, path)
+				rr := backend.request(t, http.MethodPost, path, header, payload)
+				require.Equal(t, http.StatusOK, rr.Code)
+				sumAfter, countAfter := readMsIntoSlotHistogram(t, path)
+				require.Equal(t, uint64(1), countAfter-countBefore)
+				require.InDelta(t, tc.expectedMs, sumAfter-sumBefore, 1e-6)
+			})
+		}
+	})
+
+	t.Run("Closes unexpected response body including on read error", func(t *testing.T) {
+		header := make(http.Header)
+		header.Set(HeaderAccept, MediaTypeJSON)
+		header.Set("Eth-Consensus-Version", "deneb")
+
+		cases := []struct {
+			name    string
+			newBody func() io.Reader
+		}{
+			{
+				name: "normal error body",
+				newBody: func() io.Reader {
+					return strings.NewReader(`{"code":500,"message":"internal server error"}`)
+				},
+			},
+			{
+				name: "read error on body",
+				newBody: func() io.Reader {
+					return errReader{err: errors.New("simulated read error")}
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				backend := newTestBackend(t, 1, time.Second)
+				backend.boost.requestMaxRetries = 1
+
+				bid := bidResp{relays: make([]types.RelayEntry, len(backend.relays))}
+				for i, relay := range backend.relays {
+					bid.relays[i] = relay.RelayEntry
+				}
+				backend.boost.bids[bidKey(payload.Message.Slot, payload.Message.Body.ExecutionPayloadHeader.BlockHash)] = bid
+
+				var mu sync.Mutex
+				var bodies []*trackingReadCloser
+				backend.boost.httpClientGetPayload.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					body := &trackingReadCloser{reader: tc.newBody()}
+					mu.Lock()
+					bodies = append(bodies, body)
+					mu.Unlock()
+					return &http.Response{
+						StatusCode: http.StatusInternalServerError,
+						Body:       body,
+						Header:     make(http.Header),
+						Request:    req,
+					}, nil
+				})
+
+				rr := backend.request(t, http.MethodPost, path, header, payload)
+				require.Equal(t, http.StatusBadGateway, rr.Code)
+
+				mu.Lock()
+				defer mu.Unlock()
+				require.NotEmpty(t, bodies)
+				for _, body := range bodies {
+					require.True(t, body.closed.Load(), "expected unexpected response body to be closed")
+				}
+			})
+		}
+	})
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type trackingReadCloser struct {
+	reader io.Reader
+	closed atomic.Bool
+}
+
+func (r *trackingReadCloser) Read(p []byte) (int, error) {
+	return r.reader.Read(p)
+}
+
+func (r *trackingReadCloser) Close() error {
+	r.closed.Store(true)
+	return nil
+}
+
+type errReader struct {
+	err error
+}
+
+func (r errReader) Read([]byte) (int, error) {
+	return 0, r.err
 }
 
 func TestGetPayloadV2(t *testing.T) {
