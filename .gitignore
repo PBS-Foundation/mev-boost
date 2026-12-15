@@ -32,3 +32,6 @@
 # Environemnt variable files
 .env*
 !.env.example
+
+# Generated Amp portal metadata
+/.amp/portals/

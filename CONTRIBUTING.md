@@ -6,6 +6,8 @@ Please start by reading our [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Set up
 
+For agent workflows and repeatable orb toolchain setup, see [AGENTS.md](AGENTS.md). In an Amp orb, `.agents/setup` prepares the tools and dependency caches automatically.
+
 Install a few dev dependencies for `make lint`: https://github.com/PBS-Foundation/mev-boost/blob/develop/.github/workflows/lint.yml#L29-L37
 
 Look at the [README for instructions to install the dependencies and build `mev-boost`](README.md#installing)
