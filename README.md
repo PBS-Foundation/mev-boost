@@ -97,7 +97,7 @@ https://github.com/PBS-Foundation/mev-boost/releases
 
 ## From source
 
-Requires [Go 1.18+](https://go.dev/doc/install).
+Requires [Go 1.25+](https://go.dev/doc/install), as specified in `go.mod`.
 
 ### `go install`
 
