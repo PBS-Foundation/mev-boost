@@ -84,6 +84,7 @@ type BoostService struct {
 	relayCheck   bool
 	relayMinBid  types.U256Str
 	genesisTime  uint64
+	now          func() time.Time
 
 	builderSigningDomain phase0.Domain
 	requestAuthDomain    phase0.Domain
