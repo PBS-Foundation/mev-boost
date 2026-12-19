@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+started=$SECONDS
+
+# Keep the Go minor version aligned with go.mod and .github/workflows/.
+go_version=1.25.14
+bin_dir="$HOME/.local/bin"
+go_dir="$HOME/.local/share/mev-boost/go$go_version"
+export PATH="$bin_dir:$PATH"
+export GOTOOLCHAIN=local
+mkdir -p "$bin_dir"
+
+echo "Preparing system dependencies (${SECONDS}s)"
+packages=()
+command -v curl >/dev/null || packages+=(curl)
+command -v gcc >/dev/null || packages+=(build-essential)
+command -v make >/dev/null || packages+=(make)
+[[ -f /etc/ssl/certs/ca-certificates.crt ]] || packages+=(ca-certificates)
+if ((${#packages[@]})); then
+    sudo apt-get update
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+fi
+
+echo "Preparing Go $go_version (${SECONDS}s)"
+if [[ ! -x "$go_dir/bin/go" ]]; then
+    case "$(uname -m)" in
+        x86_64)
+            arch=amd64
+            checksum=a21ae5633a269bcd7e90cf767e48225633795e99d831742cbf3397064fee7712
+            ;;
+        aarch64|arm64)
+            arch=arm64
+            checksum=9bf234ea70ffec9347fdf6b22ce4add51717d3386a38a441e8c8743fceb5eaee
+            ;;
+        *) echo "Unsupported Linux architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+    cache_dir="$HOME/.cache/mev-boost"
+    mkdir -p "$cache_dir" "$go_dir"
+    archive="$cache_dir/go$go_version.linux-$arch.tar.gz"
+    if [[ ! -f "$archive" ]]; then
+        curl --compressed -fsSL --retry 3 "https://go.dev/dl/go$go_version.linux-$arch.tar.gz" -o "$archive"
+    fi
+    if ! echo "$checksum  $archive" | sha256sum --check; then
+        rm -f "$archive"
+        echo "Go archive checksum failed; rerun setup to download it again." >&2
+        exit 1
+    fi
+    tar -xzf "$archive" --strip-components=1 -C "$go_dir"
+fi
+ln -sfn "$go_dir/bin/go" "$bin_dir/go"
+ln -sfn "$go_dir/bin/gofmt" "$bin_dir/gofmt"
+
+# Amp preserves PATH additions from setup when publishing shared snapshots.
+path_line='export PATH="$HOME/.local/bin:$PATH"'
+if ! grep -Fqx "$path_line" "$HOME/.profile" 2>/dev/null; then
+    printf '\n%s\n' "$path_line" >> "$HOME/.profile"
+fi
+
+# First three versions match lint.yml; gci also supports `make fmt`.
+tools=(
+    mvdan.cc/gofumpt@v0.8.0
+    honnef.co/go/tools/cmd/staticcheck@v0.6.1
+    github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.1.2
+    github.com/daixiang0/gci@v0.13.6
+)
+for tool in "${tools[@]}"; do
+    name="${tool%@*}"
+    name="${name##*/}"
+    version="${tool##*@}"
+    installed_version=""
+    installed_go_version=""
+    if [[ -x "$bin_dir/$name" ]]; then
+        installed_version=$(go version -m "$bin_dir/$name" | awk '$1 == "mod" {print $3}')
+        installed_go_version=$(go version -m "$bin_dir/$name" | awk 'NR == 1 {print $NF}')
+    fi
+    if [[ "$installed_version" == "$version" && "$installed_go_version" == "go$go_version" ]]; then
+        echo "$name $version already installed (${SECONDS}s)"
+    else
+        echo "Installing $name $version (${SECONDS}s)"
+        GOBIN="$bin_dir" go install "$tool"
+    fi
+done
+
+echo "Downloading module dependencies (${SECONDS}s)"
+go mod download
+echo "Warming local test build cache, without running tests (${SECONDS}s)"
+CGO_ENABLED=0 go test -run '^$' ./...
+echo "Orb setup finished in $((SECONDS - started))s"

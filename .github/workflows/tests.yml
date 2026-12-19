@@ -9,12 +9,12 @@ on:
 jobs:
   test:
     name: Test
-    runs-on: warp-ubuntu-latest-x64-16x
+    runs-on: ubuntu-latest
     steps:
       - name: Set up Go
         uses: actions/setup-go@v3
         with:
-          go-version: ^1.24
+          go-version: ^1.25
         id: go
 
       - name: Checkout sources
