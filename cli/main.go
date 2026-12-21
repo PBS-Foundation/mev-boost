@@ -111,6 +111,10 @@ func start(_ context.Context, cmd *cli.Command) error {
 	if err != nil {
 		log.WithError(err).Fatal("failed creating the server")
 	}
+	if key := relaySetup.DelegateKey; key != nil {
+		pubkey := key.PublicKey()
+		log.WithField("delegatePubkey", pubkey.String()).Info("delegated auth enabled")
+	}
 
 	if relaySetup.RelayCheck && service.CheckRelays() == 0 {
 		log.Error("no relay passed the health-check!")

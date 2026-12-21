@@ -11,18 +11,18 @@ import (
 	keystorev4 "github.com/wealdtech/go-eth2-wallet-encryptor-keystorev4"
 )
 
-type DelegateKeyYAML struct {
-	Pubkey   string `yaml:"pubkey"`
-	Keystore string `yaml:"keystore"`
-	Password string `yaml:"password"`
-}
-
 var (
 	errDelegateConfig = errors.New("delegate_key requires a 0x-prefixed 48-byte pubkey, keystore path and password file path")
 	errKeystore       = errors.New("invalid EIP-2335 delegate keystore")
 	errDecrypt        = errors.New("cannot decrypt delegate keystore")
 	errKeyMismatch    = errors.New("delegate public key does not match keystore or configured pubkey")
 )
+
+type DelegateKeyYAML struct {
+	Pubkey   string `yaml:"pubkey"`
+	Keystore string `yaml:"keystore"`
+	Password string `yaml:"password"`
+}
 
 func (cfg *DelegateKeyYAML) load() (*gloas.DelegateKey, error) {
 	pin, err := hex.DecodeString(strings.TrimPrefix(cfg.Pubkey, "0x"))
@@ -64,8 +64,9 @@ func (cfg *DelegateKeyYAML) load() (*gloas.DelegateKey, error) {
 	return key, nil
 }
 
-// The decryptor allows a missing KDF and passes the IV straight to cipher.NewCTR.
-// Reject malformed parameters before decryption, including on hot reload.
+// keystorev4 v1.4.1 accepts a missing KDF, dereferences missing parameters and
+// passes the IV straight to cipher.NewCTR. Guard against panics and unbounded
+// KDF work during reload. Leave decryption and checksum verification to the library.
 func validCrypto(crypto map[string]any) bool {
 	cipher, _ := crypto["cipher"].(map[string]any)
 	params, _ := cipher["params"].(map[string]any)
