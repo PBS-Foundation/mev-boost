@@ -134,7 +134,12 @@ func (m *BoostService) handleGetExecutionPayloadBid(w http.ResponseWriter, req *
 	defer cancel()
 	requestBid := func(relay types.RelayConfig, payload []byte) *relayResponse {
 		send := func(ctx context.Context) *relayResponse {
-			return m.forwardGloasRequest(ctx, log, &m.httpClientGetHeader, relay.RelayEntry, params.PathGetExecutionPayloadBid, path, payload, header)
+			resp := m.forwardGloasRequest(ctx, log, &m.httpClientGetHeader, relay.RelayEntry, params.PathGetExecutionPayloadBid, path, payload, header)
+			// An unusable delegated poll must not replace an earlier usable bid.
+			if route.delegation != nil && relay.EnableTimingGames && route.validateBid(log, relay.RelayEntry, resp, parentHashHex, parentRootHex) == nil {
+				return nil
+			}
+			return resp
 		}
 		if relay.EnableTimingGames {
 			return pollUntilDeadline(ctx, relay, slotStart, send)

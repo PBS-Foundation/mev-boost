@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,6 +22,88 @@ import (
 type timingTransport func(*http.Request) (*http.Response, error)
 
 func (f timingTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGloasPollingUsableBids(t *testing.T) {
+	for _, delegated := range []bool{true, false} {
+		mode := "direct"
+		if delegated {
+			mode = "delegated"
+		}
+		for _, encoding := range []string{MediaTypeJSON, MediaTypeOctetStream} {
+			for _, later := range []string{"wrong slot", "malformed", "no content", "lower valid bid"} {
+				t.Run(mode+"/"+encoding+"/"+later, func(t *testing.T) {
+					be := newTestBackend(t, 2, time.Second)
+					setDistinctAuthData(be)
+					key := newDelegate(t)
+					relays := be.boost.relayConfigs
+					relays[0].EnableTimingGames = true
+					relays[0].FrequencyGetHeaderMs = 50
+					require.NoError(t, be.boost.UpdateConfig(relays, 950, 2000, nil, key))
+					proposer := newTestProposer(t)
+					pub := key.PublicKey()
+					authData := pub[:]
+					if !delegated {
+						authData = []byte(relays[0].RelayEntry.AuthData)
+					}
+					auth := proposer.signAuth(t, authData, 1)
+					first := be.relays[0].MakeExecutionPayloadBid(100, 0, 1, testParentHash, testParentRoot, testParentHash)
+					next := be.relays[0].MakeExecutionPayloadBid(50, 0, 1, testParentHash, testParentRoot, testParentRoot)
+					if later == "wrong slot" {
+						next.Message.Slot = 2
+					}
+					body := mustJSON(t, auth)
+					firstBody := mustJSON(t, gloasAPI.ExecutionPayloadBidResponse{Version: "gloas", Data: first})
+					nextBody := mustJSON(t, gloasAPI.ExecutionPayloadBidResponse{Version: "gloas", Data: next})
+					if encoding == MediaTypeOctetStream {
+						var err error
+						body, err = auth.MarshalSSZ()
+						require.NoError(t, err)
+						firstBody, err = first.MarshalSSZ()
+						require.NoError(t, err)
+						nextBody, err = next.MarshalSSZ()
+						require.NoError(t, err)
+					}
+					if later == "malformed" {
+						nextBody = []byte("invalid")
+					}
+					expected := firstBody
+					if later == "lower valid bid" || (!delegated && later != "no content") {
+						expected = nextBody
+					}
+					synctest.Test(t, func(t *testing.T) {
+						t.Helper()
+						be.boost.genesisTime = uint64(time.Now().Unix()) - config.SlotTimeSec
+						var polls atomic.Int32
+						be.boost.httpClientGetHeader.Transport = timingTransport(func(r *http.Request) (*http.Response, error) {
+							defer r.Body.Close()
+							w := httptest.NewRecorder()
+							if r.URL.Host == relays[1].RelayEntry.URL.Host {
+								w.WriteHeader(http.StatusNoContent)
+								return w.Result(), nil
+							}
+							reply := firstBody
+							if polls.Add(1) > 1 {
+								if later == "no content" {
+									w.WriteHeader(http.StatusNoContent)
+									return w.Result(), nil
+								}
+								reply = nextBody
+							}
+							w.Header().Set(HeaderContentType, encoding)
+							_, _ = w.Write(reply)
+							return w.Result(), nil
+						})
+						rr := be.requestBytes(t, http.MethodPost, bidPath(1, proposer.pubkey), gloasHeader(encoding, encoding, 250), body)
+						require.Greater(t, polls.Load(), int32(1))
+						require.Equal(t, http.StatusOK, rr.Code)
+						require.Equal(t, encoding, rr.Header().Get(HeaderContentType))
+						require.Equal(t, expected, rr.Body.Bytes())
+					})
+				})
+			}
+		}
+	}
+}
 
 func TestDelegatedTimingGames(t *testing.T) {
 	type poll struct {
