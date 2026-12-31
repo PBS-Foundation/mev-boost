@@ -92,6 +92,8 @@ func (r gloasRoute) delegatedBody(prefix, contentType string, prefs *builderApiG
 	return json.Marshal(payload)
 }
 
+// validateBid returns the bid in resp if it can be used for this proposal. It only
+// reads the response; bestBid records the bids that take part in the auction.
 func (r gloasRoute) validateBid(log *logrus.Entry, relay types.RelayEntry, resp *relayResponse, parentHash, parentRoot string) *gloas.ExecutionPayloadBid {
 	if resp == nil || resp.status == http.StatusNoContent {
 		return nil
@@ -107,8 +109,9 @@ func (r gloasRoute) validateBid(log *logrus.Entry, relay types.RelayEntry, resp 
 		return nil
 	}
 
-	bid := logExecutionPayloadBid(log, relay, resp)
-	if bid == nil {
+	bid, err := decodeGloasBid(resp)
+	if err != nil {
+		rlog.WithError(err).Warn("could not decode bid from relay")
 		return nil
 	}
 	if bid.Slot != r.proposal.slot ||
@@ -131,6 +134,7 @@ func (r gloasRoute) bestBid(log *logrus.Entry, responses []*relayResponse, hash,
 		if bid == nil {
 			continue
 		}
+		recordBid(log, r.relays[i].RelayEntry, bid)
 		value := bid.Value + min(bid.ExecutionPayment, limit, math.MaxUint64-bid.Value)
 		if best == nil || value > highest {
 			best, highest = resp, value

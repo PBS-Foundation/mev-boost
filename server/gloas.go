@@ -157,9 +157,7 @@ func (m *BoostService) handleGetExecutionPayloadBid(w http.ResponseWriter, req *
 	} else {
 		relay := route.relays[0]
 		resp = requestBid(relay, body)
-		if resp != nil && resp.status == http.StatusOK {
-			logExecutionPayloadBid(log, relay.RelayEntry, resp)
-		}
+		recordDirectBid(log, relay.RelayEntry, resp)
 	}
 	if resp == nil {
 		if route.delegation != nil {
@@ -462,9 +460,13 @@ func (m *BoostService) forwardGloasRequest(ctx context.Context, log *logrus.Entr
 	defer resp.Body.Close()
 	RecordRelayStatusCode(strconv.Itoa(resp.StatusCode), endpoint, relay.URL.Hostname())
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGloasBodySize+1))
 	if err != nil {
 		log.WithError(err).Warn("error reading relay response")
+		return nil
+	}
+	if len(respBody) > maxGloasBodySize {
+		log.WithField("statusCode", resp.StatusCode).Warn("relay response too large, ignoring it")
 		return nil
 	}
 	if resp.StatusCode >= http.StatusInternalServerError {
@@ -548,8 +550,8 @@ func pollUntilDeadline(ctx context.Context, relay types.RelayConfig, slotStart t
 	}
 }
 
-func logExecutionPayloadBid(log *logrus.Entry, relay types.RelayEntry, resp *relayResponse) *gloas.ExecutionPayloadBid {
-	log = log.WithField("relay", relay.String())
+// decodeGloasBid returns the bid carried by a relay's 200 response.
+func decodeGloasBid(resp *relayResponse) (*gloas.ExecutionPayloadBid, error) {
 	var bid *gloas.SignedExecutionPayloadBid
 	var err error
 	if contentType, _, _ := mime.ParseMediaType(resp.contentType); contentType == MediaTypeOctetStream {
@@ -563,21 +565,41 @@ func logExecutionPayloadBid(log *logrus.Entry, relay types.RelayEntry, resp *rel
 		}
 		bid = wrapped.Data
 	}
-	if err != nil || bid == nil || bid.Message == nil {
-		log.WithError(err).Warn("could not decode bid from relay")
-		return nil
+	if err != nil {
+		return nil, err
 	}
+	if bid == nil || bid.Message == nil {
+		return nil, errBidMissing
+	}
+	return bid.Message, nil
+}
 
-	totalGwei := float64(bid.Message.Value) + float64(bid.Message.ExecutionPayment)
+// recordDirectBid records the bid of a direct response. The response passes
+// through unchanged either way, the bid is decoded for logs and metrics only.
+func recordDirectBid(log *logrus.Entry, relay types.RelayEntry, resp *relayResponse) {
+	if resp == nil || resp.status != http.StatusOK {
+		return
+	}
+	bid, err := decodeGloasBid(resp)
+	if err != nil {
+		log.WithError(err).Warn("could not decode bid from relay")
+		return
+	}
+	recordBid(log, relay, bid)
+}
+
+// recordBid logs a bid and updates the relay's bid metrics.
+func recordBid(log *logrus.Entry, relay types.RelayEntry, bid *gloas.ExecutionPayloadBid) {
+	totalGwei := float64(bid.Value) + float64(bid.ExecutionPayment)
 	RecordBidValue(relay.URL.Hostname(), totalGwei/1e9)
-	RecordRelayLastSlot(relay.URL.Hostname(), uint64(bid.Message.Slot))
+	RecordRelayLastSlot(relay.URL.Hostname(), uint64(bid.Slot))
 	log.WithFields(logrus.Fields{
-		"blockHash":            bid.Message.BlockHash.String(),
-		"builderIndex":         bid.Message.BuilderIndex,
-		"valueGwei":            bid.Message.Value,
-		"executionPaymentGwei": bid.Message.ExecutionPayment,
+		"relay":                relay.String(),
+		"blockHash":            bid.BlockHash.String(),
+		"builderIndex":         bid.BuilderIndex,
+		"valueGwei":            bid.Value,
+		"executionPaymentGwei": bid.ExecutionPayment,
 	}).Info("bid received")
-	return bid.Message
 }
 
 func respondRelayResponse(w http.ResponseWriter, log *logrus.Entry, endpoint string, resp *relayResponse) {

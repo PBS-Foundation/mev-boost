@@ -25,12 +25,11 @@ func (c *paymentCaps) remember(p proposal, current phase0.Slot, limit phase0.Gwe
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// The proposer signature doesn't cover the payment. Permit retries but never
-	// allow a replay to change the first cap, even if all relays timed out.
-	if first, ok := c.entries[p]; ok {
-		if first != limit {
-			return errCapConflict
-		}
+	// The proposer signature doesn't cover the payment, so a replay can carry any
+	// cap. Keep the lowest one seen: a replay can then only make ranking more
+	// conservative, never raise the cap the proposer asked for.
+	if seen, ok := c.entries[p]; ok {
+		c.entries[p] = min(seen, limit)
 		return nil
 	}
 	if c.entries == nil {

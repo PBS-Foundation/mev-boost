@@ -110,9 +110,13 @@ func TestDelegatedAuction(t *testing.T) {
 			require.Equal(t, testParentHash, winners[0].Data["blockHash"])
 			rr := be.requestBytes(t, http.MethodPost, prefPath, gloasHeader(encoding, "", 600), prefBody)
 			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+			// a later, higher cap is forwarded like any duplicate, but ranking keeps the lowest cap seen
 			prefs.Preferences.MaxExecutionPayment = 90
 			rr = be.request(t, http.MethodPost, prefPath, gloasHeader(MediaTypeJSON, "", 600), prefs)
-			require.Equal(t, http.StatusBadRequest, rr.Code)
+			require.Equal(t, http.StatusAccepted, rr.Code)
+			prefs.Preferences.MaxExecutionPayment = 20
+			rr = be.requestBytes(t, http.MethodPost, prefPath, gloasHeader(encoding, "", 600), prefBody)
+			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
 			require.NoError(t, be.boost.UpdateConfig(relays[:1], 950, 2000, mux, key))
 			require.Equal(t, phase0.Gwei(100), get(), "after reload 60 + 20 loses to 100")
 			winners = nil
@@ -127,7 +131,7 @@ func TestDelegatedAuction(t *testing.T) {
 			require.Zero(t, be.relays[0].GetRequestCount(path))
 			require.Zero(t, be.relays[0].GetRequestCount(prefPath))
 			for _, i := range []int{1, 2} {
-				require.Equal(t, 1, be.relays[i].GetRequestCount(prefPath))
+				require.Equal(t, 3, be.relays[i].GetRequestCount(prefPath))
 				var got builderApiGloas.BuilderPreferencesRequest
 				var bidAuth builderApiGloas.SignedBuilderRequestAuth
 				if encoding == MediaTypeOctetStream {
@@ -237,9 +241,12 @@ func TestDelegatedPreferencesWithFullCache(t *testing.T) {
 func TestPaymentCaps(t *testing.T) {
 	var caps paymentCaps
 	p := proposal{slot: 65}
+	require.NoError(t, caps.remember(p, 1, 7))
+	require.NoError(t, caps.remember(p, 1, 9))
+	require.Equal(t, phase0.Gwei(7), caps.limit(p), "a higher cap does not replace a lower one")
 	require.NoError(t, caps.remember(p, 1, 0))
 	require.NoError(t, caps.remember(p, 1, 0))
-	require.Zero(t, caps.limit(p))
+	require.Zero(t, caps.limit(p), "the lowest cap seen is kept")
 	require.ErrorIs(t, caps.remember(proposal{slot: 66}, 1, 1), errPreferenceTooEarly)
 	for i := 1; i < maxPaymentCaps; i++ {
 		p.proposer = phase0.BLSPubKey{byte(i), byte(i >> 8)}
@@ -321,6 +328,7 @@ func TestDelegatedRelayRejections(t *testing.T) {
 		ignored := logged(logs, "ignoring bid for a different slot or parent")
 		require.Len(t, ignored, 1)
 		require.Equal(t, be.boost.relayConfigs[0].RelayEntry.String(), ignored[0].Data["relay"])
+		require.Empty(t, logged(logs, "bid received"), "a bid that cannot be used is not recorded")
 	})
 
 	prefsPath := func(p testProposer) string { return "/eth/v1/builder/builder_preferences/" + p.pubkey }
@@ -358,6 +366,28 @@ func TestDelegatedRelayRejections(t *testing.T) {
 		rr := be.request(t, http.MethodPost, prefsPath(p), gloasHeader(MediaTypeJSON, "", 600), prefsFor(auth))
 		require.Equal(t, http.StatusInternalServerError, rr.Code)
 	})
+}
+
+// Every poll of a timing games relay is checked, but only the bid that takes part in the auction is recorded.
+func TestDelegatedPollingRecordsOneBid(t *testing.T) {
+	be := newTestBackend(t, 2, time.Second)
+	logger, logs := logtest.NewNullLogger()
+	be.boost.log = logrus.NewEntry(logger)
+	setDistinctAuthData(be)
+	key := newDelegate(t)
+	relays := be.boost.relayConfigs
+	relays[0].EnableTimingGames = true
+	relays[0].FrequencyGetHeaderMs = 50
+	require.NoError(t, be.boost.UpdateConfig(relays, 950, 2000, nil, key))
+	be.boost.genesisTime = uint64(time.Now().Unix()) - config.SlotTimeSec
+	pub := key.PublicKey()
+	p := newTestProposer(t)
+	path := bidPath(1, p.pubkey)
+
+	rr := be.request(t, http.MethodPost, path, gloasHeader(MediaTypeJSON, MediaTypeJSON, 400), p.signAuth(t, pub[:], 1))
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.Greater(t, be.relays[0].GetRequestCount(path), 2, "the relay was polled repeatedly")
+	require.Len(t, logged(logs, "bid received"), 2, "one per relay, however often it was polled")
 }
 
 // A direct request names its relay on every log line, and an undecodable 200 is reported.
@@ -407,4 +437,16 @@ func TestDirectBidLogging(t *testing.T) {
 		require.Len(t, noBid, 1)
 		require.Equal(t, be.boost.relayConfigs[0].RelayEntry.String(), noBid[0].Data["relay"])
 	})
+}
+
+func TestRelayResponseSizeLimit(t *testing.T) {
+	be := newTestBackend(t, 1, time.Second)
+	setDistinctAuthData(be)
+	p := newTestProposer(t)
+	be.relays[0].OverrideHandleGetExecutionPayloadBid(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(make([]byte, maxGloasBodySize+1))
+	})
+	rr := be.request(t, http.MethodPost, bidPath(1, p.pubkey), gloasHeader(MediaTypeJSON, MediaTypeJSON, 500), p.signAuth(t, []byte("relay-0"), 1))
+	require.Equal(t, http.StatusNoContent, rr.Code)
+	require.Zero(t, rr.Body.Len())
 }
