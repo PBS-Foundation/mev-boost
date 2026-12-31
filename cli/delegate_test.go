@@ -71,3 +71,17 @@ func TestDelegateConfig(t *testing.T) {
 	_, err = LoadConfigFile(path)
 	require.ErrorIs(t, err, errDelegateConfig)
 }
+
+func TestValidCryptoBoundsScrypt(t *testing.T) {
+	crypto := func(n, r, p float64) map[string]any {
+		return map[string]any{
+			"cipher":   map[string]any{"params": map[string]any{"iv": strings.Repeat("0", 32)}},
+			"checksum": map[string]any{"function": "sha256"},
+			"kdf":      map[string]any{"function": "scrypt", "params": map[string]any{"dklen": float64(32), "n": n, "r": r, "p": p}},
+		}
+	}
+	require.True(t, validCrypto(crypto(262144, 8, 1)), "the EIP-2335 default")
+	require.False(t, validCrypto(crypto(2, 1<<21, 8)), "128*r*p bytes would be 2 GiB")
+	require.False(t, validCrypto(crypto(2, 1, 1<<24)))
+	require.False(t, validCrypto(crypto(1<<23, 1, 1)), "128*n*r bytes would be 1 GiB")
+}

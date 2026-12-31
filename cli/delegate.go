@@ -93,7 +93,8 @@ func validCrypto(crypto map[string]any) bool {
 		n, _ := p["n"].(float64)
 		r, _ := p["r"].(float64)
 		parallel, _ := p["p"].(float64)
-		return n >= 2 && r >= 1 && parallel >= 1 && n*r <= 1<<22 && n*r*parallel <= 1<<25
+		// scrypt allocates 128*n*r and 128*r*p bytes
+		return n >= 2 && r >= 1 && parallel >= 1 && n*r <= 1<<22 && r*parallel <= 1<<16 && n*r*parallel <= 1<<25
 	default:
 		return false
 	}
