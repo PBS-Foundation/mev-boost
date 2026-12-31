@@ -60,6 +60,13 @@ func TestDelegateConfig(t *testing.T) {
 		require.ErrorIs(t, err, errKeystore, field)
 	}
 
+	// a password written inline, where the file path belongs, stays out of the error
+	write(path, strings.ReplaceAll(yaml, password, "hunter2-inline-secret"))
+	_, err = LoadConfigFile(path)
+	require.ErrorIs(t, err, errPasswordFile)
+	require.NotContains(t, err.Error(), "hunter2-inline-secret")
+	require.Contains(t, err.Error(), "no such file")
+
 	write(path, "delegate_key: {}")
 	_, err = LoadConfigFile(path)
 	require.ErrorIs(t, err, errDelegateConfig)

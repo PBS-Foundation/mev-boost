@@ -141,7 +141,9 @@ func start(_ context.Context, cmd *cli.Command) error {
 			}
 			if err := service.UpdateConfig(mergedConfigs, newConfig.TimeoutGetHeaderMs, newConfig.LateInSlotTimeMs, newConfig.MuxMap, newConfig.DelegateKey); err != nil {
 				log.WithError(err).Error("invalid delegate configuration, keeping old config")
+				return
 			}
+			log.WithField("delegatePubkey", delegatePubkey(newConfig.DelegateKey)).Info("config reloaded")
 		})
 	}
 
@@ -311,4 +313,13 @@ func sanitizeMinBid(minBid float64) (*types.U256Str, error) {
 		return nil, errLargeMinBid
 	}
 	return common.FloatEthTo256Wei(minBid)
+}
+
+// delegatePubkey names the loaded delegate key in logs, "none" when delegated auth is off.
+func delegatePubkey(key *gloas.DelegateKey) string {
+	if key == nil {
+		return "none"
+	}
+	pubkey := key.PublicKey()
+	return pubkey.String()
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 
@@ -16,6 +18,7 @@ var (
 	errKeystore       = errors.New("invalid EIP-2335 delegate keystore")
 	errDecrypt        = errors.New("cannot decrypt delegate keystore")
 	errKeyMismatch    = errors.New("delegate public key does not match keystore or configured pubkey")
+	errPasswordFile   = errors.New("cannot read delegate_key password file")
 )
 
 type DelegateKeyYAML struct {
@@ -46,7 +49,12 @@ func (cfg *DelegateKeyYAML) load() (*gloas.DelegateKey, error) {
 	}
 	password, err := os.ReadFile(cfg.Password)
 	if err != nil {
-		return nil, err
+		// the path is left out, an operator may have put the password itself there.
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			return nil, fmt.Errorf("%w: %w", errPasswordFile, pathErr.Err)
+		}
+		return nil, errPasswordFile
 	}
 	defer clear(password)
 	raw, err := keystorev4.New().Decrypt(store.Crypto, strings.TrimRight(string(password), "\r\n"))

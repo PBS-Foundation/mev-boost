@@ -126,7 +126,7 @@ func (cw *ConfigWatcher) Watch(onConfigChange func(*ConfigResult)) {
 			return
 		}
 
-		cw.log.Infof("successfully loaded new config with %d relays from config file", len(newConfig.RelayConfigs))
+		cw.log.Infof("parsed new config with %d relays from config file", len(newConfig.RelayConfigs))
 
 		if cw.onConfigChange != nil {
 			cw.onConfigChange(newConfig)
