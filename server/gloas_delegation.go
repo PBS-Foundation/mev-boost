@@ -93,19 +93,28 @@ func (r gloasRoute) delegatedBody(prefix, contentType string, prefs *builderApiG
 }
 
 func (r gloasRoute) validateBid(log *logrus.Entry, relay types.RelayEntry, resp *relayResponse, parentHash, parentRoot string) *gloas.ExecutionPayloadBid {
-	if resp == nil || resp.status != http.StatusOK {
+	if resp == nil || resp.status == http.StatusNoContent {
+		return nil
+	}
+	rlog := log.WithFields(logrus.Fields{"relay": relay.String(), "statusCode": resp.status})
+	if resp.status != http.StatusOK {
+		// typically a relay that does not accept this delegate key
+		rlog.Warn("relay rejected delegated bid request")
 		return nil
 	}
 	if resp.consensusVersion != "" && resp.consensusVersion != EthConsensusVersionGloas {
+		rlog.WithField("consensusVersion", resp.consensusVersion).Warn("ignoring bid with unexpected consensus version")
 		return nil
 	}
 
 	bid := logExecutionPayloadBid(log, relay, resp)
-	if bid == nil || bid.Slot != r.proposal.slot {
+	if bid == nil {
 		return nil
 	}
-	if !strings.EqualFold(bid.ParentBlockHash.String(), parentHash) ||
+	if bid.Slot != r.proposal.slot ||
+		!strings.EqualFold(bid.ParentBlockHash.String(), parentHash) ||
 		!strings.EqualFold(bid.ParentBlockRoot.String(), parentRoot) {
+		rlog.Warn("ignoring bid for a different slot or parent")
 		return nil
 	}
 	return bid

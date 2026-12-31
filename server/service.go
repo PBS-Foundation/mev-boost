@@ -568,7 +568,8 @@ func (m *BoostService) CheckRelays() int {
 	return int(numSuccessRequestsToRelay)
 }
 
-// UpdateConfig rotates the signer together with its relay and mux settings.
+// UpdateConfig replaces the relay, mux and timeout settings together with the delegate key.
+// It changes nothing and returns an error if the relays do not fit the delegate key.
 func (m *BoostService) UpdateConfig(relayConfigs []types.RelayConfig, timeoutGetHeaderMs, lateInSlotTimeMs uint64, muxMap config.MuxMap, key *gloasAPI.DelegateKey) error {
 	if err := validateDelegateRelays(key, relayConfigs, muxMap); err != nil {
 		return err

@@ -7,4 +7,5 @@ var (
 	errPreferenceTooEarly = errors.New("preferences more than two epochs ahead")
 	errCapConflict        = errors.New("different execution payment already received for proposal")
 	errCapsFull           = errors.New("too many pending proposer preferences")
+	errBidVersion         = errors.New("bid version is not gloas")
 )

@@ -115,6 +115,9 @@ func (m *BoostService) handleGetExecutionPayloadBid(w http.ResponseWriter, req *
 		m.respondGloasError(w, log, params.PathGetExecutionPayloadBid, code, err)
 		return
 	}
+	if route.delegation == nil {
+		log = log.WithField("relay", route.relays[0].RelayEntry.String())
+	}
 	// a bid arriving later cannot make it into a block published before
 	// the attestation deadline.
 	slotStart := time.Unix(int64(m.genesisTime+uint64(slot)*config.SlotTimeSec), 0)
@@ -159,7 +162,11 @@ func (m *BoostService) handleGetExecutionPayloadBid(w http.ResponseWriter, req *
 		}
 	}
 	if resp == nil {
-		log.Warn("no response from relay, not returning a bid")
+		if route.delegation != nil {
+			log.Info("no usable bid from any relay, not returning a bid")
+		} else {
+			log.Warn("no response from relay, not returning a bid")
+		}
 		IncrementBeaconNodeStatus(strconv.Itoa(http.StatusNoContent), params.PathGetExecutionPayloadBid)
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -207,6 +214,9 @@ func (m *BoostService) handleSubmitBuilderPreferences(w http.ResponseWriter, req
 		"slot":                prefs.Auth.Message.Slot,
 		"maxExecutionPayment": prefs.Preferences.MaxExecutionPayment,
 	})
+	if route.delegation == nil {
+		log = log.WithField("relay", route.relays[0].RelayEntry.String())
+	}
 
 	if route.delegation != nil {
 		err := m.payments.remember(route.proposal, currentSlot, prefs.Preferences.MaxExecutionPayment)
@@ -228,11 +238,28 @@ func (m *BoostService) handleSubmitBuilderPreferences(w http.ResponseWriter, req
 	if route.delegation == nil {
 		resp = send(route.relays[0], body)
 	} else {
-		for _, result := range route.forward(log, contentType, prefs.Preferences, send) {
-			if result != nil && result.status == http.StatusAccepted {
-				resp = result
-				break
+		// one acceptance is enough. If no relay accepts, pass a relay's own
+		// rejection back, as direct mode does.
+		var rejected *relayResponse
+		for i, result := range route.forward(log, contentType, prefs.Preferences, send) {
+			switch {
+			case result == nil:
+			case result.status == http.StatusAccepted:
+				if resp == nil {
+					resp = result
+				}
+			default:
+				log.WithFields(logrus.Fields{
+					"relay":      route.relays[i].RelayEntry.String(),
+					"statusCode": result.status,
+				}).Warn("relay rejected delegated builder preferences")
+				if rejected == nil {
+					rejected = result
+				}
 			}
+		}
+		if resp == nil {
+			resp = rejected
 		}
 	}
 	if resp == nil {
@@ -415,7 +442,7 @@ func (m *BoostService) forwardGloasRequest(ctx context.Context, log *logrus.Entr
 	}
 
 	url := relay.GetURI(path)
-	log = log.WithField("url", url)
+	log = log.WithFields(logrus.Fields{"relay": relay.String(), "url": url})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		log.WithError(err).Warn("error creating request")
@@ -522,6 +549,7 @@ func pollUntilDeadline(ctx context.Context, relay types.RelayConfig, slotStart t
 }
 
 func logExecutionPayloadBid(log *logrus.Entry, relay types.RelayEntry, resp *relayResponse) *gloas.ExecutionPayloadBid {
+	log = log.WithField("relay", relay.String())
 	var bid *gloas.SignedExecutionPayloadBid
 	var err error
 	if contentType, _, _ := mime.ParseMediaType(resp.contentType); contentType == MediaTypeOctetStream {
@@ -530,8 +558,8 @@ func logExecutionPayloadBid(log *logrus.Entry, relay types.RelayEntry, resp *rel
 	} else {
 		var wrapped gloasAPI.ExecutionPayloadBidResponse
 		err = json.Unmarshal(resp.body, &wrapped)
-		if wrapped.Version != EthConsensusVersionGloas {
-			return nil
+		if err == nil && wrapped.Version != EthConsensusVersionGloas {
+			err = errBidVersion
 		}
 		bid = wrapped.Data
 	}

@@ -251,3 +251,160 @@ func TestPaymentCaps(t *testing.T) {
 	require.Equal(t, phase0.Gwei(math.MaxUint64), caps.limit(p))
 	require.Equal(t, phase0.Gwei(5), caps.limit(next))
 }
+
+// logged returns the entries with the given message.
+func logged(hook *logtest.Hook, message string) []*logrus.Entry {
+	var entries []*logrus.Entry
+	for _, entry := range hook.AllEntries() {
+		if entry.Message == message {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func TestDelegatedRelayRejections(t *testing.T) {
+	setup := func(t *testing.T) (*testBackend, *logtest.Hook, testProposer, *builderApiGloas.SignedBuilderRequestAuth) {
+		t.Helper()
+		be := newTestBackend(t, 2, time.Second)
+		logger, logs := logtest.NewNullLogger()
+		be.boost.log = logrus.NewEntry(logger)
+		setDistinctAuthData(be)
+		key := newDelegate(t)
+		require.NoError(t, be.boost.UpdateConfig(be.boost.relayConfigs, 950, 2000, nil, key))
+		pub := key.PublicKey()
+		p := newTestProposer(t)
+		return be, logs, p, p.signAuth(t, pub[:], 1)
+	}
+	reject := func(code int) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+
+	t.Run("bid rejections name the relay and status", func(t *testing.T) {
+		be, logs, p, auth := setup(t)
+		for _, relay := range be.relays {
+			relay.OverrideHandleGetExecutionPayloadBid(reject(http.StatusUnauthorized))
+		}
+		rr := be.request(t, http.MethodPost, bidPath(1, p.pubkey), gloasHeader(MediaTypeJSON, MediaTypeJSON, 500), auth)
+		require.Equal(t, http.StatusNoContent, rr.Code)
+
+		rejections := logged(logs, "relay rejected delegated bid request")
+		require.Len(t, rejections, 2)
+		named := map[any]bool{}
+		for _, entry := range rejections {
+			require.Equal(t, http.StatusUnauthorized, entry.Data["statusCode"])
+			named[entry.Data["relay"]] = true
+		}
+		for _, relay := range be.boost.relayConfigs {
+			require.True(t, named[relay.RelayEntry.String()])
+		}
+		require.Len(t, logged(logs, "no usable bid from any relay, not returning a bid"), 1)
+		require.Empty(t, logged(logs, "no response from relay, not returning a bid"))
+	})
+
+	t.Run("no bid is not a rejection", func(t *testing.T) {
+		be, logs, p, auth := setup(t)
+		for _, relay := range be.relays {
+			relay.OverrideHandleGetExecutionPayloadBid(reject(http.StatusNoContent))
+		}
+		rr := be.request(t, http.MethodPost, bidPath(1, p.pubkey), gloasHeader(MediaTypeJSON, MediaTypeJSON, 500), auth)
+		require.Equal(t, http.StatusNoContent, rr.Code)
+		require.Empty(t, logged(logs, "relay rejected delegated bid request"))
+	})
+
+	t.Run("bid for another slot is logged", func(t *testing.T) {
+		be, logs, p, auth := setup(t)
+		be.relays[0].ExecutionPayloadBidResponse = be.relays[0].MakeExecutionPayloadBid(999, 0, 2, testParentHash, testParentRoot, testParentHash)
+		be.relays[1].OverrideHandleGetExecutionPayloadBid(reject(http.StatusNoContent))
+		rr := be.request(t, http.MethodPost, bidPath(1, p.pubkey), gloasHeader(MediaTypeJSON, MediaTypeJSON, 500), auth)
+		require.Equal(t, http.StatusNoContent, rr.Code)
+		ignored := logged(logs, "ignoring bid for a different slot or parent")
+		require.Len(t, ignored, 1)
+		require.Equal(t, be.boost.relayConfigs[0].RelayEntry.String(), ignored[0].Data["relay"])
+	})
+
+	prefsPath := func(p testProposer) string { return "/eth/v1/builder/builder_preferences/" + p.pubkey }
+	prefsFor := func(auth *builderApiGloas.SignedBuilderRequestAuth) *builderApiGloas.BuilderPreferencesRequest {
+		return &builderApiGloas.BuilderPreferencesRequest{Auth: auth, Preferences: &builderApiGloas.BuilderPreferences{MaxExecutionPayment: 7}}
+	}
+
+	t.Run("preferences rejected by every relay return the relay status", func(t *testing.T) {
+		be, logs, p, auth := setup(t)
+		for _, relay := range be.relays {
+			relay.OverrideHandleSubmitBuilderPreferences(reject(http.StatusBadRequest))
+		}
+		rr := be.request(t, http.MethodPost, prefsPath(p), gloasHeader(MediaTypeJSON, "", 600), prefsFor(auth))
+		require.Equal(t, http.StatusBadRequest, rr.Code)
+		require.Len(t, logged(logs, "relay rejected delegated builder preferences"), 2)
+	})
+
+	t.Run("one acceptance is enough for preferences", func(t *testing.T) {
+		be, logs, p, auth := setup(t)
+		be.relays[0].OverrideHandleSubmitBuilderPreferences(reject(http.StatusUnauthorized))
+		be.relays[1].OverrideHandleSubmitBuilderPreferences(reject(http.StatusAccepted))
+		rr := be.request(t, http.MethodPost, prefsPath(p), gloasHeader(MediaTypeJSON, "", 600), prefsFor(auth))
+		require.Equal(t, http.StatusAccepted, rr.Code)
+		rejections := logged(logs, "relay rejected delegated builder preferences")
+		require.Len(t, rejections, 1)
+		require.Equal(t, be.boost.relayConfigs[0].RelayEntry.String(), rejections[0].Data["relay"])
+		require.Equal(t, http.StatusUnauthorized, rejections[0].Data["statusCode"])
+	})
+
+	t.Run("unreachable relays still give 500 for preferences", func(t *testing.T) {
+		be, _, p, auth := setup(t)
+		for _, relay := range be.relays {
+			relay.Server.Close()
+		}
+		rr := be.request(t, http.MethodPost, prefsPath(p), gloasHeader(MediaTypeJSON, "", 600), prefsFor(auth))
+		require.Equal(t, http.StatusInternalServerError, rr.Code)
+	})
+}
+
+// A direct request names its relay on every log line, and an undecodable 200 is reported.
+func TestDirectBidLogging(t *testing.T) {
+	setup := func(t *testing.T) (*testBackend, *logtest.Hook, testProposer, *builderApiGloas.SignedBuilderRequestAuth) {
+		t.Helper()
+		be := newTestBackend(t, 1, time.Second)
+		logger, logs := logtest.NewNullLogger()
+		be.boost.log = logrus.NewEntry(logger)
+		setDistinctAuthData(be)
+		p := newTestProposer(t)
+		return be, logs, p, p.signAuth(t, []byte("relay-0"), 1)
+	}
+	request := func(t *testing.T, be *testBackend, p testProposer, auth *builderApiGloas.SignedBuilderRequestAuth) int {
+		t.Helper()
+		return be.request(t, http.MethodPost, bidPath(1, p.pubkey), gloasHeader(MediaTypeJSON, MediaTypeJSON, 500), auth).Code
+	}
+
+	t.Run("bid received names the relay", func(t *testing.T) {
+		be, logs, p, auth := setup(t)
+		require.Equal(t, http.StatusOK, request(t, be, p, auth))
+		received := logged(logs, "bid received")
+		require.Len(t, received, 1)
+		require.Equal(t, be.boost.relayConfigs[0].RelayEntry.String(), received[0].Data["relay"])
+	})
+
+	for name, body := range map[string]string{
+		"malformed body":  "invalid",
+		"another version": `{"version":"fulu","data":null}`,
+	} {
+		t.Run(name+" is reported", func(t *testing.T) {
+			be, logs, p, auth := setup(t)
+			be.relays[0].OverrideHandleGetExecutionPayloadBid(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+			require.Equal(t, http.StatusOK, request(t, be, p, auth), "direct responses pass through unchanged")
+			warnings := logged(logs, "could not decode bid from relay")
+			require.Len(t, warnings, 1)
+			require.Equal(t, be.boost.relayConfigs[0].RelayEntry.String(), warnings[0].Data["relay"])
+			require.Empty(t, logged(logs, "bid received"))
+		})
+	}
+
+	t.Run("no bid names the relay", func(t *testing.T) {
+		be, logs, p, auth := setup(t)
+		be.relays[0].OverrideHandleGetExecutionPayloadBid(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		require.Equal(t, http.StatusNoContent, request(t, be, p, auth))
+		noBid := logged(logs, "no bid from relay")
+		require.Len(t, noBid, 1)
+		require.Equal(t, be.boost.relayConfigs[0].RelayEntry.String(), noBid[0].Data["relay"])
+	})
+}
