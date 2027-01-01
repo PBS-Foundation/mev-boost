@@ -110,10 +110,12 @@ func TestDelegatedAuction(t *testing.T) {
 			require.Equal(t, testParentHash, winners[0].Data["blockHash"])
 			rr := be.requestBytes(t, http.MethodPost, prefPath, gloasHeader(encoding, "", 600), prefBody)
 			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
-			// a later, higher cap is forwarded like any duplicate, but ranking keeps the lowest cap seen
+			require.Equal(t, phase0.Gwei(100), get(), "60 + 20 loses to 100")
+			// A later preference for the same proposal can raise the ranking cap.
 			prefs.Preferences.MaxExecutionPayment = 90
 			rr = be.request(t, http.MethodPost, prefPath, gloasHeader(MediaTypeJSON, "", 600), prefs)
 			require.Equal(t, http.StatusAccepted, rr.Code)
+			require.Equal(t, phase0.Gwei(60), get(), "60 + 80 beats 100 after raising the cap")
 			prefs.Preferences.MaxExecutionPayment = 20
 			rr = be.requestBytes(t, http.MethodPost, prefPath, gloasHeader(encoding, "", 600), prefBody)
 			require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
@@ -125,9 +127,9 @@ func TestDelegatedAuction(t *testing.T) {
 					winners = append(winners, entry)
 				}
 			}
-			require.Len(t, winners, 2)
-			require.Equal(t, relays[1].RelayEntry.GetURI(""), winners[1].Data["relay"])
-			require.Equal(t, phase0.Gwei(100), winners[1].Data["rankingValueGwei"])
+			require.Len(t, winners, 4)
+			require.Equal(t, relays[1].RelayEntry.GetURI(""), winners[3].Data["relay"])
+			require.Equal(t, phase0.Gwei(100), winners[3].Data["rankingValueGwei"])
 			require.Zero(t, be.relays[0].GetRequestCount(path))
 			require.Zero(t, be.relays[0].GetRequestCount(prefPath))
 			for _, i := range []int{1, 2} {
@@ -243,10 +245,12 @@ func TestPaymentCaps(t *testing.T) {
 	p := proposal{slot: 65}
 	require.NoError(t, caps.remember(p, 1, 7))
 	require.NoError(t, caps.remember(p, 1, 9))
-	require.Equal(t, phase0.Gwei(7), caps.limit(p), "a higher cap does not replace a lower one")
+	require.Equal(t, phase0.Gwei(9), caps.limit(p), "the latest cap replaces the earlier one")
 	require.NoError(t, caps.remember(p, 1, 0))
 	require.NoError(t, caps.remember(p, 1, 0))
-	require.Zero(t, caps.limit(p), "the lowest cap seen is kept")
+	require.Zero(t, caps.limit(p))
+	require.NoError(t, caps.remember(p, 1, 5))
+	require.Equal(t, phase0.Gwei(5), caps.limit(p), "a later increase replaces zero")
 	require.ErrorIs(t, caps.remember(proposal{slot: 66}, 1, 1), errPreferenceTooEarly)
 	for i := 1; i < maxPaymentCaps; i++ {
 		p.proposer = phase0.BLSPubKey{byte(i), byte(i >> 8)}

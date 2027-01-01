@@ -25,11 +25,9 @@ func (c *paymentCaps) remember(p proposal, current phase0.Slot, limit phase0.Gwe
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// The proposer signature doesn't cover the payment, so a replay can carry any
-	// cap. Keep the lowest one seen: a replay can then only make ranking more
-	// conservative, never raise the cap the proposer asked for.
-	if seen, ok := c.entries[p]; ok {
-		c.entries[p] = min(seen, limit)
+	// A later preference for the same proposal can correct its payment cap.
+	if _, ok := c.entries[p]; ok {
+		c.entries[p] = limit
 		return nil
 	}
 	if c.entries == nil {
