@@ -39,6 +39,7 @@ type MuxEntryYAML struct {
 
 // Config holds all configuration settings from the config file
 type Config struct {
+	DelegateKey        *DelegateKeyYAML  `yaml:"delegate_key"`
 	TimeoutGetHeaderMs uint64            `yaml:"timeout_get_header_ms"`
 	LateInSlotTimeMs   uint64            `yaml:"late_in_slot_time_ms"`
 	Relays             []RelayConfigYAML `yaml:"relays"`
@@ -46,6 +47,7 @@ type Config struct {
 }
 
 type ConfigResult struct {
+	DelegateKey        *gloas.DelegateKey
 	RelayConfigs       map[string]types.RelayConfig
 	TimeoutGetHeaderMs uint64
 	LateInSlotTimeMs   uint64
@@ -124,7 +126,7 @@ func (cw *ConfigWatcher) Watch(onConfigChange func(*ConfigResult)) {
 			return
 		}
 
-		cw.log.Infof("successfully loaded new config with %d relays from config file", len(newConfig.RelayConfigs))
+		cw.log.Infof("parsed new config with %d relays from config file", len(newConfig.RelayConfigs))
 
 		if cw.onConfigChange != nil {
 			cw.onConfigChange(newConfig)
@@ -243,7 +245,16 @@ func parseConfig(cfg Config) (*ConfigResult, error) {
 		}
 	}
 
+	var key *gloas.DelegateKey
+	if cfg.DelegateKey != nil {
+		var err error
+		key, err = cfg.DelegateKey.load()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &ConfigResult{
+		DelegateKey:        key,
 		RelayConfigs:       configMap,
 		TimeoutGetHeaderMs: timeoutGetHeaderMs,
 		LateInSlotTimeMs:   lateInSlotTimeMs,

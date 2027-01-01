@@ -344,7 +344,7 @@ For detailed configuration options, parameters, and visual diagrams, see [docs/t
 
 From the Gloas fork the beacon node calls `getExecutionPayloadBid`, `submitBuilderPreferences` and `submitSignedBeaconBlock` instead of `getHeader`, `getPayload` and `registerValidator`. `mev-boost` serves both sets side by side; the legacy endpoints are unchanged.
 
-Each bid and preferences request carries a `SignedBuilderRequestAuth` whose `data` names the relay it is meant for. `mev-boost` checks the proposer's signature and forwards the request unchanged to the one relay whose `auth_data` matches, then returns that relay's answer. The signed beacon block is forwarded to every configured relay, since only the relay whose bid won can use it.
+Each bid and preferences request carries a `SignedBuilderRequestAuth` whose `data` names the relay it is meant for. By default `mev-boost` checks the proposer's signature and forwards the request unchanged to the one relay whose `auth_data` matches, then returns that relay's answer (direct mode). The signed beacon block is forwarded to every configured relay, since only the relay whose bid won can use it.
 
 A relay's `auth_data` defaults to its hostname, the [builder-specs default](https://github.com/ethereum/builder-specs/blob/main/specs/gloas/validator.md#default-auth-data). To send a validator's bid requests through `mev-boost`, add a builder entry to the validator client for each relay, with `url` set to the `mev-boost` address and `auth_data` set to the hex of the relay hostname:
 
@@ -353,6 +353,34 @@ printf '0x%s\n' "$(printf '%s' boost-relay.flashbots.net | od -An -tx1 | tr -d '
 ```
 
 A different value agreed with a relay is set per relay in the YAML config with `auth_data`, as a string or `0x`-prefixed hex. Every relay in a relay set needs a distinct `auth_data`. See [config.example.yaml](config.example.yaml).
+
+#### Delegated auth
+
+In direct mode the validator client needs one builder entry per relay. With a delegate key, it needs a single entry, and `mev-boost` asks every relay on the proposer's behalf and returns the best bid.
+
+1. Create a new BLS key as an EIP-2335 version 4 keystore (scrypt or pbkdf2). It must be a dedicated, unfunded key, never a validator key.
+2. Add it to the YAML config. There is no CLI flag for it.
+
+   ```yaml
+   delegate_key:
+     pubkey: "0x<96 hex digits>"
+     keystore: /run/secrets/keystore.json
+     password: /run/secrets/password # a file holding the password, not the password
+   ```
+
+3. In the validator client, add one builder entry with `url` set to the `mev-boost` address and `auth_data` set to the delegate public key (the same `0x` value as `pubkey` above).
+
+For each request addressed to the delegate key, `mev-boost` verifies the proposer's signature, then signs a request for every relay in that proposer's relay set (the default relays, or its mux group) with `auth_data` set to `<relay auth_data>?delegate=0x<delegate pubkey>&signature=0x<proposer signature>`. Bids are ranked by `value + min(execution_payment, max_execution_payment)`, and the highest one is returned unchanged. Requests addressed to a single relay's `auth_data` still work as in direct mode.
+
+Things to know before enabling it:
+
+- **Every relay in the set must support delegated auth.** A relay that does not will reject the requests; `mev-boost` logs `relay rejected delegated bid request` with the relay and status code and carries on with the others.
+- **Keep the `mev-boost` port private.** Preferences are accepted from anyone who can reach it and are remembered per proposer and slot.
+- **`max_execution_payment` comes from the preferences this `mev-boost` forwarded** for that proposer and slot. It is kept in memory only; after a restart, or if no preferences were sent, the full execution payment counts until the next preferences arrive.
+- **`-min-bid` and `timeout_get_header_ms` do not apply** to the Gloas endpoints, in either mode. `late_in_slot_time_ms` and the per-relay timing games settings do.
+- **Relay `auth_data` must not contain `?delegate=`**, and mux validator public keys must be lowercase. `mev-boost` refuses to start, or keeps the old config on reload, otherwise. Write mux keys with the `0x` prefix; a key that is not valid hex matches no validator.
+- **Rotating the key is a hard cut.** Put the new keystore and password files in place, then change `pubkey` and the paths together, and update the validator client's `auth_data` at the same time. Requests signed for the old key are rejected once the new one is loaded. With `-watch-config` only the YAML file is watched, not the key files, and each reload decrypts the keystore again (a scrypt keystore can need a few hundred MiB while it does).
+- On startup `mev-boost` logs `delegated auth enabled` with the delegate public key, and each reload logs `config reloaded` with `delegatePubkey` (`none` when delegated auth is off). If the key is missing there, check the spelling of `delegate_key`.
 
 ---
 

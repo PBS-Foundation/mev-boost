@@ -26,8 +26,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Gloas (ePBS) builder API. Each request is forwarded unchanged to the one builder whose
-// auth data matches the request, and the builder's response is passed back.
+// Direct Gloas requests pass through unchanged. Only a verified delegation
+// allows one request to reach multiple relays.
 
 // bidDeadlineMargin is taken off the deadline handed to the builder so its
 // response still reaches the beacon node in time.
@@ -110,20 +110,18 @@ func (m *BoostService) handleGetExecutionPayloadBid(w http.ResponseWriter, req *
 		return
 	}
 
-	relay, code, err := m.authorizeGloasRequest(proposerPubkey, auth)
+	route, code, err := m.authorizeGloasRequest(proposerPubkey, auth)
 	if err != nil {
 		m.respondGloasError(w, log, params.PathGetExecutionPayloadBid, code, err)
 		return
 	}
-	log = log.WithField("relay", relay.RelayEntry.String())
-
+	if route.delegation == nil {
+		log = log.WithField("relay", route.relays[0].RelayEntry.String())
+	}
 	// a bid arriving later cannot make it into a block published before
 	// the attestation deadline.
-	m.relayConfigsLock.RLock()
-	_, _, lateInSlotTimeMs := m.GetConfigForValidator(proposerPubkey)
-	m.relayConfigsLock.RUnlock()
 	slotStart := time.Unix(int64(m.genesisTime+uint64(slot)*config.SlotTimeSec), 0)
-	deadline = time.UnixMilli(min(deadline.UnixMilli(), slotStart.UnixMilli()+int64(lateInSlotTimeMs))).Add(-bidDeadlineMargin)
+	deadline = time.UnixMilli(min(deadline.UnixMilli(), slotStart.UnixMilli()+int64(route.lateMs))).Add(-bidDeadlineMargin)
 	log.WithField("timeoutMs", time.Until(deadline).Milliseconds()).Debug("bid deadline")
 
 	if time.Until(deadline) <= 0 {
@@ -137,25 +135,41 @@ func (m *BoostService) handleGetExecutionPayloadBid(w http.ResponseWriter, req *
 	header := gloasForwardHeader(req, contentType)
 	ctx, cancel := context.WithDeadline(req.Context(), deadline)
 	defer cancel()
-	send := func(ctx context.Context) *relayResponse {
-		return m.forwardGloasRequest(ctx, log, &m.httpClientGetHeader, relay.RelayEntry, params.PathGetExecutionPayloadBid, path, body, header)
+	requestBid := func(relay types.RelayConfig, payload []byte) *relayResponse {
+		send := func(ctx context.Context) *relayResponse {
+			resp := m.forwardGloasRequest(ctx, log, &m.httpClientGetHeader, relay.RelayEntry, params.PathGetExecutionPayloadBid, path, payload, header)
+			// An unusable delegated poll must not replace an earlier usable bid.
+			if route.delegation != nil && relay.EnableTimingGames && route.validateBid(log, relay.RelayEntry, resp, parentHashHex, parentRootHex) == nil {
+				return nil
+			}
+			return resp
+		}
+		if relay.EnableTimingGames {
+			return pollUntilDeadline(ctx, relay, slotStart, send)
+		}
+		return send(ctx)
 	}
-
 	var resp *relayResponse
-	if relay.EnableTimingGames {
-		resp = pollUntilDeadline(ctx, relay, slotStart, send)
+	if route.delegation != nil {
+		limit := m.payments.limit(route.proposal)
+		responses := route.forward(log, contentType, nil, requestBid)
+		resp = route.bestBid(log, responses, parentHashHex, parentRootHex, limit)
 	} else {
-		resp = send(ctx)
+		relay := route.relays[0]
+		resp = requestBid(relay, body)
+		recordDirectBid(log, relay.RelayEntry, resp)
 	}
 	if resp == nil {
-		log.Warn("no response from relay, not returning a bid")
+		if route.delegation != nil {
+			log.Info("no usable bid from any relay, not returning a bid")
+		} else {
+			log.Warn("no response from relay, not returning a bid")
+		}
 		IncrementBeaconNodeStatus(strconv.Itoa(http.StatusNoContent), params.PathGetExecutionPayloadBid)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if resp.status == http.StatusOK {
-		logExecutionPayloadBid(log, relay.RelayEntry, resp)
-	} else {
+	if resp.status != http.StatusOK {
 		log.WithField("statusCode", resp.status).Info("no bid from relay")
 	}
 	respondRelayResponse(w, log, params.PathGetExecutionPayloadBid, resp)
@@ -189,21 +203,63 @@ func (m *BoostService) handleSubmitBuilderPreferences(w http.ResponseWriter, req
 		m.respondGloasError(w, log, params.PathSubmitBuilderPreferences, http.StatusBadRequest, errAuthSlotPassed)
 		return
 	}
-	relay, code, err := m.authorizeGloasRequest(proposerPubkey, prefs.Auth)
+	route, code, err := m.authorizeGloasRequest(proposerPubkey, prefs.Auth)
 	if err != nil {
 		m.respondGloasError(w, log, params.PathSubmitBuilderPreferences, code, err)
 		return
 	}
 	log = log.WithFields(logrus.Fields{
-		"relay":               relay.RelayEntry.String(),
 		"slot":                prefs.Auth.Message.Slot,
 		"maxExecutionPayment": prefs.Preferences.MaxExecutionPayment,
 	})
+	if route.delegation == nil {
+		log = log.WithField("relay", route.relays[0].RelayEntry.String())
+	}
 
+	if route.delegation != nil {
+		err := m.payments.remember(route.proposal, currentSlot, prefs.Preferences.MaxExecutionPayment)
+		if errors.Is(err, errCapsFull) {
+			log.Warn("payment cache full, forwarding builder preferences without caching the execution payment cap")
+		} else if err != nil {
+			m.respondGloasError(w, log, params.PathSubmitBuilderPreferences, http.StatusBadRequest, err)
+			return
+		}
+	}
 	path := fmt.Sprintf("/eth/v1/builder/builder_preferences/%s", proposerPubkey)
 	ctx, cancel := context.WithTimeout(req.Context(), m.httpClientRegVal.Timeout)
 	defer cancel()
-	resp := m.forwardGloasRequest(ctx, log, &m.httpClientRegVal, relay.RelayEntry, params.PathSubmitBuilderPreferences, path, body, gloasForwardHeader(req, contentType))
+	header := gloasForwardHeader(req, contentType)
+	send := func(relay types.RelayConfig, payload []byte) *relayResponse {
+		return m.forwardGloasRequest(ctx, log, &m.httpClientRegVal, relay.RelayEntry, params.PathSubmitBuilderPreferences, path, payload, header)
+	}
+	var resp *relayResponse
+	if route.delegation == nil {
+		resp = send(route.relays[0], body)
+	} else {
+		// one acceptance is enough. If no relay accepts, pass a relay's own
+		// rejection back, as direct mode does.
+		var rejected *relayResponse
+		for i, result := range route.forward(log, contentType, prefs.Preferences, send) {
+			switch {
+			case result == nil:
+			case result.status == http.StatusAccepted:
+				if resp == nil {
+					resp = result
+				}
+			default:
+				log.WithFields(logrus.Fields{
+					"relay":      route.relays[i].RelayEntry.String(),
+					"statusCode": result.status,
+				}).Warn("relay rejected delegated builder preferences")
+				if rejected == nil {
+					rejected = result
+				}
+			}
+		}
+		if resp == nil {
+			resp = rejected
+		}
+	}
 	if resp == nil {
 		m.respondGloasError(w, log, params.PathSubmitBuilderPreferences, http.StatusInternalServerError, errNoSuccessfulRelayResponse)
 		return
@@ -322,36 +378,52 @@ func validatePreferences(req *builderApiGloas.BuilderPreferencesRequest) error {
 	return validateAuth(req.Auth)
 }
 
-// authorizeGloasRequest finds the relay the request is addressed to and verifies the proposers signature.
-func (m *BoostService) authorizeGloasRequest(proposerPubkey string, auth *builderApiGloas.SignedBuilderRequestAuth) (types.RelayConfig, int, error) {
+// Snapshot routing and signer together before performing signature verification.
+func (m *BoostService) authorizeGloasRequest(proposerPubkey string, auth *builderApiGloas.SignedBuilderRequestAuth) (gloasRoute, int, error) {
 	pubkey, err := utils.HexToPubkey(proposerPubkey)
 	if err != nil {
-		return types.RelayConfig{}, http.StatusBadRequest, errInvalidPubkey
+		return gloasRoute{}, http.StatusBadRequest, errInvalidPubkey
 	}
 
 	m.relayConfigsLock.RLock()
-	relayConfigs, _, _ := m.GetConfigForValidator(proposerPubkey)
+	key := m.delegateKey
+	if key != nil {
+		// Hex casing in the request path must not change delegated relay eligibility.
+		proposerPubkey = pubkey.String()
+	}
+	relayConfigs, _, lateMs := m.GetConfigForValidator(proposerPubkey)
 	m.relayConfigsLock.RUnlock()
+	route := gloasRoute{proposal: proposal{pubkey, auth.Message.Slot}, lateMs: lateMs}
+	if key != nil {
+		public := key.PublicKey()
+		if bytes.Equal(auth.Message.Data, public[:]) {
+			route.delegation, err = key.Authorize(auth, pubkey, m.requestAuthDomain)
+			if err != nil {
+				return gloasRoute{}, http.StatusUnauthorized, errAuthSignature
+			}
+			route.relays = relayConfigs
+			return route, 0, nil
+		}
+	}
 
-	var relay *types.RelayConfig
-	for _, cfg := range relayConfigs {
+	for i, cfg := range relayConfigs {
 		if cfg.RelayEntry.AuthData == string(auth.Message.Data) {
-			relay = &cfg
+			route.relays = relayConfigs[i : i+1]
 			break
 		}
 	}
-	if relay == nil {
-		return types.RelayConfig{}, http.StatusBadRequest, errAuthDataMismatch
+	if len(route.relays) == 0 {
+		return gloasRoute{}, http.StatusBadRequest, errAuthDataMismatch
 	}
 
 	ok, err := gloasAPI.Verify(auth, pubkey, m.requestAuthDomain)
 	if err != nil {
-		return types.RelayConfig{}, http.StatusUnauthorized, err
+		return gloasRoute{}, http.StatusUnauthorized, err
 	}
 	if !ok {
-		return types.RelayConfig{}, http.StatusUnauthorized, errAuthSignature
+		return gloasRoute{}, http.StatusUnauthorized, errAuthSignature
 	}
-	return *relay, 0, nil
+	return route, 0, nil
 }
 
 // forwardGloasRequest posts the body to the relay and returns its response
@@ -368,7 +440,7 @@ func (m *BoostService) forwardGloasRequest(ctx context.Context, log *logrus.Entr
 	}
 
 	url := relay.GetURI(path)
-	log = log.WithField("url", url)
+	log = log.WithFields(logrus.Fields{"relay": relay.String(), "url": url})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		log.WithError(err).Warn("error creating request")
@@ -388,13 +460,17 @@ func (m *BoostService) forwardGloasRequest(ctx context.Context, log *logrus.Entr
 	defer resp.Body.Close()
 	RecordRelayStatusCode(strconv.Itoa(resp.StatusCode), endpoint, relay.URL.Hostname())
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGloasBodySize+1))
 	if err != nil {
 		log.WithError(err).Warn("error reading relay response")
 		return nil
 	}
+	if len(respBody) > maxGloasBodySize {
+		log.WithField("statusCode", resp.StatusCode).Warn("relay response too large, ignoring it")
+		return nil
+	}
 	if resp.StatusCode >= http.StatusInternalServerError {
-		log.WithFields(logrus.Fields{"statusCode": resp.StatusCode, "body": string(respBody)}).Warn("relay error response")
+		log.WithField("statusCode", resp.StatusCode).Warn("relay error response")
 		return nil
 	}
 	return &relayResponse{
@@ -474,7 +550,8 @@ func pollUntilDeadline(ctx context.Context, relay types.RelayConfig, slotStart t
 	}
 }
 
-func logExecutionPayloadBid(log *logrus.Entry, relay types.RelayEntry, resp *relayResponse) {
+// decodeGloasBid returns the bid carried by a relay's 200 response.
+func decodeGloasBid(resp *relayResponse) (*gloas.ExecutionPayloadBid, error) {
 	var bid *gloas.SignedExecutionPayloadBid
 	var err error
 	if contentType, _, _ := mime.ParseMediaType(resp.contentType); contentType == MediaTypeOctetStream {
@@ -483,21 +560,45 @@ func logExecutionPayloadBid(log *logrus.Entry, relay types.RelayEntry, resp *rel
 	} else {
 		var wrapped gloasAPI.ExecutionPayloadBidResponse
 		err = json.Unmarshal(resp.body, &wrapped)
+		if err == nil && wrapped.Version != EthConsensusVersionGloas {
+			err = errBidVersion
+		}
 		bid = wrapped.Data
 	}
-	if err != nil || bid == nil || bid.Message == nil {
+	if err != nil {
+		return nil, err
+	}
+	if bid == nil || bid.Message == nil {
+		return nil, errBidMissing
+	}
+	return bid.Message, nil
+}
+
+// recordDirectBid records the bid of a direct response. The response passes
+// through unchanged either way, the bid is decoded for logs and metrics only.
+func recordDirectBid(log *logrus.Entry, relay types.RelayEntry, resp *relayResponse) {
+	if resp == nil || resp.status != http.StatusOK {
+		return
+	}
+	bid, err := decodeGloasBid(resp)
+	if err != nil {
 		log.WithError(err).Warn("could not decode bid from relay")
 		return
 	}
+	recordBid(log, relay, bid)
+}
 
-	totalGwei := float64(bid.Message.Value) + float64(bid.Message.ExecutionPayment)
+// recordBid logs a bid and updates the relay's bid metrics.
+func recordBid(log *logrus.Entry, relay types.RelayEntry, bid *gloas.ExecutionPayloadBid) {
+	totalGwei := float64(bid.Value) + float64(bid.ExecutionPayment)
 	RecordBidValue(relay.URL.Hostname(), totalGwei/1e9)
-	RecordRelayLastSlot(relay.URL.Hostname(), uint64(bid.Message.Slot))
+	RecordRelayLastSlot(relay.URL.Hostname(), uint64(bid.Slot))
 	log.WithFields(logrus.Fields{
-		"blockHash":            bid.Message.BlockHash.String(),
-		"builderIndex":         bid.Message.BuilderIndex,
-		"valueGwei":            bid.Message.Value,
-		"executionPaymentGwei": bid.Message.ExecutionPayment,
+		"relay":                relay.String(),
+		"blockHash":            bid.BlockHash.String(),
+		"builderIndex":         bid.BuilderIndex,
+		"valueGwei":            bid.Value,
+		"executionPaymentGwei": bid.ExecutionPayment,
 	}).Info("bid received")
 }
 
